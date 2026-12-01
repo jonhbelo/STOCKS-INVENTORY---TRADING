@@ -2,17 +2,18 @@
 
 A web-based stock inventory system for **Rite Products, Inc.** trading warehouses. It runs as a **Google Apps Script web app** and uses **Google Sheets** as its database, with one sheet per branch.
 
-**Version:** 1.8 · **Branches:** Manila, Cebu
+**Version:** 2.0 · **Branches:** Manila, Cebu
 
 ## Features
 
 - **Stock overview:** live ending balance per product, calculated as opening stock + received − delivered − reserved − consumed ± assembled/disassembled + transferred in − transferred out. It also shows low-stock, out-of-stock and negative-stock alerts, brand filter and search, and a CSV download.
 - **Transactions:**
-  - Received (RR)
+  - Received (RR), with **Type: Trading** (products from the trading list) or **Type: Other** (any item, see below)
   - Deliveries (DR)
   - Reservations (borrowing slips)
   - Consumables (by project / JO)
   - Assembled / Disassembled items
+- **Other items (RR Type = Other):** items that are not in the trading list can be received without adding them to it. Type the item name freely; new names are saved in the branch's **OTHERS** sheet and offered in the item search next time. They never appear in Stock or in the `STOCKS` tab. An Other item whose name matches a trading product is refused, so use Type Trading for those.
 - **Transfers between branches:** send stock from Manila to Cebu or back. The **Transfers** tab shows what each branch sent out and what it received. Every role can see it; editors and admins can create transfers, and only admins can delete them.
 - **Multi-branch:** a **Branch / Warehouse** switcher. Each branch keeps its own catalog, stock and transactions in its own Google Sheet.
 - **Roles:**
@@ -51,6 +52,7 @@ Each branch spreadsheet has these tabs:
 | `PRODUCTS` | brand, code, unit, opening stock, low-stock alert |
 | `RR` / `DR` / `RESERVATIONS` / `CONSUMABLES` | transaction lines (one row per item) |
 | `ASSEMBLY` | assembled / disassembled ledger (item and component rows) |
+| `OTHERS` | items received under RR Type **Other**: code (item name), by, ts. Created automatically on first use, one list per branch |
 | `TRANSFERS` | branch-to-branch transfers: an `OUT` row in the sending branch and a matching `IN` row in the receiving branch |
 | `PENDING APROVAL` | editor change requests awaiting admin approval |
 | `STOCKS` | formula view of the stock balance (read-only) |

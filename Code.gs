@@ -1,8 +1,10 @@
-/** RPI Inventory v1.8 - Google Apps Script web app (serves index.html + server API).
+/** RPI Inventory v2.0 - Google Apps Script web app (serves index.html + server API).
  *  Multi-branch: each branch (warehouse) has its own Google Sheet. The user list lives
  *  in the HOME branch sheet (ACCOUNTS tab) and is shared by all branches.
  *  Transfers between branches are written to the TRANSFERS tab of both sheets:
  *  an OUT row in the sending branch and an IN row (same id) in the receiving branch.
+ *  RR lines with Type "Other" are not trading products: their items are listed in each branch's
+ *  OTHERS tab (created automatically) and are never added to PRODUCTS.
  *  Deploy: Deploy > New deployment > Web app > Execute as: Me,
  *          Who has access: Anyone within riteproducts.com.ph. See DEPLOY.md. */
 var BRANCHES = {
@@ -11,13 +13,15 @@ var BRANCHES = {
 };
 var HOME = 'manila';   // the sheet that holds ACCOUNTS
 /** Keep equal to VER in index.html. Pages left open on an older version see a "Reload" banner. */
-var APP_VER = '1.8';
+var APP_VER = '2.0';
 function appUrl(){ try { return ScriptApp.getService().getUrl() || ''; } catch (e) { return ''; } }
-var W = {products:5, rr:10, dr:10, rs:8, cn:8, pending:10, ad:9, tf:11};
+var W = {products:5, rr:10, dr:10, rs:8, cn:8, pending:10, ad:9, tf:11, others:3};
 var TX = ['rr','dr','rs','cn','ad'];
-var DATA = ['products','rr','dr','rs','cn','pending','ad','tf'];
+var DATA = ['products','rr','dr','rs','cn','pending','ad','tf','others'];
 /** TRANSFERS columns: id, no, date, dir (OUT or IN), branch (the other branch), code, qty, by, ts, note, client (optional, per item) */
 /** DR columns I and J: status ("VOID" when cancelled) and void_note. A void DR keeps its number but no longer reduces stock. */
+/** OTHERS columns: code (item name), by (who first received it), ts. One row per distinct Other item; RR rows with type "Other" point to it by code. */
+var OTH_HEAD = ['code','by','ts'];
 var TF_HEAD = ['id','no','date','dir','branch','code','qty','by','ts','note','client'];
 /** ACCOUNTS columns sent to the page: A-F plus I (branches). G-H (old password data) are never read. */
 var ACC_COLS = [1,2,3,4,5,6,9];
@@ -66,7 +70,7 @@ function api(q){
 }
 
 /* ---------- sheets (one spreadsheet per branch) ---------- */
-var TABS = {products:['products'], rr:['rr'], dr:['dr'], rs:['reservations','rs'], cn:['consumables','cn'], accounts:['accounts'], pending:['pending aproval','pending approval','pending'], ad:['assembly','assembled / disassembled','assembled-disassembled'], tf:['transfers','transfer']};
+var TABS = {products:['products'], rr:['rr'], dr:['dr'], rs:['reservations','rs'], cn:['consumables','cn'], accounts:['accounts'], pending:['pending aproval','pending approval','pending'], ad:['assembly','assembled / disassembled','assembled-disassembled'], tf:['transfers','transfer'], others:['others']};
 var _books = {};
 function sheetsOf(b){ return _books[b] || (_books[b] = SpreadsheetApp.openById(BRANCHES[b].id).getSheets()); }
 function sh(n, b){
@@ -132,7 +136,7 @@ function bundle(u, b, only){
   (only || DATA.concat('accounts')).forEach(function(n){
     if (n==='accounts' && u.role!=='admin') { o[n]=[]; return; }
     if (n==='pending' && u.role==='viewer') { o[n]=[]; return; }
-    try { o[n] = rdc(n, b); } catch (e) { if (n==='ad') o[n]=[]; else if (n==='tf') o[n]=[TF_HEAD]; else throw e; }
+    try { o[n] = rdc(n, b); } catch (e) { if (n==='ad') o[n]=[]; else if (n==='tf') o[n]=[TF_HEAD]; else if (n==='others') o[n]=[OTH_HEAD]; else throw e; }
   });
   return o;
 }
@@ -183,6 +187,50 @@ function insProducts(s, rows){
   return added;
 }
 
+/* ---------- OTHER items (RR Type = Other) ----------
+ * Items received under Type "Other" are not trading products. They are kept in the OTHERS tab of the
+ * branch sheet and are never added to PRODUCTS, so they do not appear in Stock or the STOCKS tab. */
+function othersSheet_(b){
+  var s = null;
+  try { s = sh('others', b); } catch (e) {}
+  if (!s){
+    s = SpreadsheetApp.openById(BRANCHES[b].id).insertSheet('OTHERS');
+    delete _books[b];   // the cached sheet list is now out of date
+  }
+  if (!s.getLastRow()){ s.getRange(1, 1, 1, OTH_HEAD.length).setValues([OTH_HEAD]).setFontWeight('bold'); s.setFrozenRows(1); }
+  return s;
+}
+function isOther_(r){ return String(r[5]).trim().toLowerCase() === 'other'; }
+/** For RR rows (columns: id, no, date, supplier, po, type, code, qty, by, ts) whose type is Other:
+ *  refuses an item that is in the trading list, writes the spelling of an item already in OTHERS
+ *  onto the row, and lists new items in OTHERS. Call it BEFORE the RR rows are written or replaced,
+ *  so a refusal leaves the data untouched. */
+function regOthers_(b, rows, by){
+  var mine = (rows || []).filter(isOther_);
+  if (!mine.length) return;
+  var ps = sh('products', b), pl = ps.getLastRow(), have = {};
+  (pl > 1 ? ps.getRange(2, 2, pl - 1, 1).getValues() : []).forEach(function(r){ have[String(r[0]).trim().toUpperCase()] = 1; });
+  mine.forEach(function(r){
+    r[6] = String(r[6] || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!r[6]) throw 'Enter the item name for each Other line.';
+    if (have[r[6].toUpperCase()]) throw '"' + r[6] + '" is in the trading list. Set Type to Trading for it.';
+  });
+  var os = othersSheet_(b), ol = os.getLastRow(), cur = ol > 1 ? os.getRange(2, 1, ol - 1, 1).getValues() : [], canon = {}, add = [], ts = new Date().getTime();
+  cur.forEach(function(r){ var k = String(r[0]).trim().toUpperCase(); if (k && !canon[k]) canon[k] = String(r[0]).trim(); });
+  mine.forEach(function(r){
+    var k = r[6].toUpperCase();
+    if (canon[k]) r[6] = canon[k];
+    else { canon[k] = r[6]; add.push([r[6], by, ts]); }
+  });
+  if (add.length){ os.getRange(ol + 1, 1, add.length, OTH_HEAD.length).setValues(add.map(function(r){ return r.map(cell); })); dirty('others', b); }
+}
+/** OPTIONAL: run once from the editor to create the OTHERS tab in every branch sheet now.
+ *  (It is also created automatically the first time an Other item is received.) */
+function setupOthers(){
+  ownerOnly_();
+  Object.keys(BRANCHES).forEach(function(k){ othersSheet_(k); Logger.log('OTHERS tab ready in ' + BRANCHES[k].name); });
+}
+
 /* ---------- router ---------- */
 function go(q){
   var a = q.a, c = CacheService.getScriptCache(), lock = LockService.getScriptLock();
@@ -200,8 +248,9 @@ function go(q){
   lock.waitLock(20000);
   try {
     if (a==='add'){
-      var n=q.s; if (!(W[n] && n!=='ad' && n!=='tf' && wr)) throw 'Viewers cannot change data.';
+      var n=q.s; if (!(W[n] && n!=='ad' && n!=='tf' && n!=='others' && wr)) throw 'Viewers cannot change data.';
       var rows=q.rows, added=rows.length;
+      if (n==='rr') regOthers_(b, rows, u.username);   // Type Other: items go to OTHERS, never to PRODUCTS
       if (n==='pending' && !adm) rows.forEach(function(r){ r[8]='pending'; r[9]=''; });
       var s2=sh(n, b);
       if (n==='products') added=insProducts(s2,rows);
@@ -301,7 +350,7 @@ function go(q){
         c.remove('u_' + String(as.getRange(row,1).getValue()).toLowerCase());
         dirty('accounts'); return {ok:1};
       }
-      if (!W[n2] || n2==='tf') throw 'Bad sheet';
+      if (!W[n2] || n2==='tf' || n2==='others') throw 'Bad sheet';
       var v=q.v.map(cell); if (q.c+v.length-1>W[n2]) throw 'Not allowed';
       sh(n2, b).getRange(q.r,q.c,1,v.length).setValues([v]); dirty(n2, b); return {ok:1};
     }
@@ -320,6 +369,7 @@ function go(q){
       if (TX.indexOf(q.s)<0) throw 'Bad sheet';
       if (a==='del' && q.s==='dr') throw 'DRs cannot be deleted. Void the DR instead.';
       var s3=sh(q.s, b);
+      if (a==='rep' && q.s==='rr') regOthers_(b, q.rows, u.username);   // before delId, so a refusal keeps the original RR
       if (a==='rep' && q.s==='dr'){ var dv=s3.getRange(1,1,Math.max(s3.getLastRow(),1),9).getValues(); for (var di=1;di<dv.length;di++) if (String(dv[di][0])===String(q.id) && String(dv[di][8]).toUpperCase()==='VOID') throw 'This DR is void and cannot be edited.'; }
       delId(s3,String(q.id));
       if (a==='rep'){ var rr=q.rows.map(function(r){return r.map(cell);}); s3.getRange(s3.getLastRow()+1,1,rr.length,W[q.s]).setValues(rr); }

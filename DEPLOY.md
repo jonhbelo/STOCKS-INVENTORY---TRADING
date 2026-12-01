@@ -88,7 +88,7 @@ The `accounts` tab still holds the old password salts and hashes (columns **G** 
 Run it only after the new version is deployed.
 
 ## Branches / warehouses
-Each branch has its own Google Sheet with the same tabs (PRODUCTS, RR, DR, RESERVATIONS, CONSUMABLES, ASSEMBLY, TRANSFERS, PENDING APROVAL, STOCKS):
+Each branch has its own Google Sheet with the same tabs (PRODUCTS, RR, DR, RESERVATIONS, CONSUMABLES, ASSEMBLY, TRANSFERS, PENDING APROVAL, STOCKS, and OTHERS, which the app creates by itself):
 
 | Branch | Google Sheet | Key in `Code.gs` |
 |---|---|---|
@@ -113,8 +113,15 @@ Each branch has its own Google Sheet with the same tabs (PRODUCTS, RR, DR, RESER
   - The DR keeps its number and shows a red **VOID** label, so it is not reported as a skipped number.
   - Its quantities go back into stock. In the DR tab, column I (`status`) says `VOID` and column J (`void_note`) records who voided it, when and why.
   - The STOCKS **DR out** column skips rows marked `VOID`.
+- **Other items (v2.0):** on the **Received (RR)** page, setting **Type** to **Other** lets you receive an item that is not in the trading list.
+  - The item name is free text. A name the branch has not used before is added to that branch's **OTHERS** tab (columns `code`, `by`, `ts`). It is never added to PRODUCTS, so it does not show in Stock or in the STOCKS tab.
+  - The RR rows themselves are saved in the RR tab as usual, with `Other` in the `type` column.
+  - Names are matched ignoring upper/lower case and extra spaces, so `floor  wax` and `Floor Wax` are one item.
+  - If the name matches a trading product, the app refuses it and asks for Type Trading, so trading stock can't be counted twice.
+  - The OTHERS tab is created automatically the first time an Other item is received. To create it in every branch now, choose **`setupOthers`** in the function dropdown and click **Run**.
+  - CSV import works the same way: rows with Type `Other` use the Product Code column as the item name.
 - **Adding another branch later:**
-  1. Copy a branch sheet in Drive and empty its transaction tabs, including TRANSFERS.
+  1. Copy a branch sheet in Drive and empty its transaction tabs, including TRANSFERS and OTHERS.
   2. Add a line to `BRANCHES` in `Code.gs`, for example `davao: {name: 'Davao Branch', id: '<sheet id>'}`.
   3. Redeploy.
 
