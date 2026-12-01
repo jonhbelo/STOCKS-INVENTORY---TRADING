@@ -1,7 +1,7 @@
 ﻿<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>RPI Inventory System v2.0</title>
+<title>RPI Inventory System v2.0.1</title>
 <style>
 :root{--bg:#0d1017;--side:#131823;--card:#161b27;--tx:#f1f3f7;--mut:#8b93a5;--bd:#252b3a;--ac:#6b8cff;--ok:#34d399;--lo:#fbbf24;--neg:#f87171;--wm:.05;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:dark}
 :root[data-theme="light"]{--bg:#eef0f5;--side:#fff;--card:#fff;--tx:#161a24;--mut:#667085;--bd:#dde1ea;--ac:#3b5bdb;--ok:#059669;--lo:#b45309;--neg:#dc2626;--wm:.07;color-scheme:light}
@@ -194,7 +194,7 @@ body.sbc .nbd{display:block}
 <div id="whs" class="whs"></div>
 <div id="nav"></div>
 <div class="foot"><div class="r"><b>Central Database</b><span id="cs" class="g"></span></div>
-<div class="r s"><span>v2.0 · Google Sheets · Multi-Branch</span><span class="g" id="ms"></span></div></div>
+<div class="r s"><span>v2.0.1 · Google Sheets · Multi-Branch</span><span class="g" id="ms"></span></div></div>
 </aside>
 <div class="scrim" id="scrim"></div>
 <div class="main" id="main"></div>
@@ -202,13 +202,15 @@ body.sbc .nbd{display:block}
 <div id="acbox" class="acbox"></div>
 <datalist id="pl"></datalist>
 <script>
-const VER="2.0";
+const VER="2.0.1";
 const SURL="https://docs.google.com/spreadsheets/d/1l2tvgEsEHUN8--eFF3tT-MncJ2SKct6YZdyHN8cBoLs/edit";
 /* Served by Apps Script HtmlService: the server is reached through google.script.run, no URL needed. */
 const okApi=()=>true;
 const NAV=[["stock","Stock","M5 3h14v18H5zM9 8h6M9 12h6M9 16h3"],["rr","Received (RR)","M12 5v14M5 12h14"],["dr","Deliveries (DR)","M12 3a9 9 0 100 18 9 9 0 000-18zM8 12l3 3 5-6"],["rs","Reservation / Borrowing","M5 3h14v18H5zM9 9h6M9 13h6"],["cn","Consumables","M5 4v16M12 4v16M19 4v16M3 9h4M10 14h4M17 8h4"],["ad","Assembled / Disassembled","M4 14l4-4 4 4 4-4 4 4M4 19h16"],["tf","Transfers","M4 8h14l-3-3M20 16H6l3 3"],["imp","Import data","M12 16V4M7 9l5-5 5 5M4 20h16"],["appr","Approvals","M9 8a3 3 0 100-6 3 3 0 000 6zM3 20c0-4 3-6 6-6M16 11l2 2 4-4"],["usr","Users","M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z"],["cdb","Central Database","M4 6c0-2 16-2 16 0s-16 2-16 0v12c0 2 16 2 16 0V6M4 12c0 2 16 2 16 0"],["set","Settings","M12 15a3 3 0 100-6 3 3 0 000 6zM4 12h2M18 12h2M12 4v2M12 18v2M6.3 6.3l1.4 1.4M16.3 16.3l1.4 1.4M6.3 17.7l1.4-1.4M16.3 7.7l1.4-1.4"]];
 const HD={rr:["id","no","date","supplier","po","type","code","qty","by","ts"],dr:["id","no","date","client","code","qty","by","ts","status","void_note"],rs:["id","bs","date","client","code","qty","by","ts"],cn:["id","date","project","jo","code","qty","by","ts"]};
 const FLD={rr:[["no","RR no."],["date","Date","date"],["supplier","Supplier"],["po","PO no."],["type","Type","sel"]],dr:[["no","DR no."],["date","Date","date"],["client","Client"]],rs:[["bs","Borrowing Slip"],["date","Date","date"],["client","Client"]],cn:[["date","Date","date"],["project","Project / dept"],["jo","JO no."]]};
+/* form fields of the Reservations / Borrowing page (used by the add form, the edit window and save) */
+const fldRs=()=>FLD.rs;
 const TT={rr:"Received (RR)",dr:"Deliveries (DR)",rs:"Reservation / Borrowing",cn:"Consumables"};
 let user=null,S={products:[],rr:[],dr:[],rs:[],cn:[],pending:[],accounts:[],ad:[],tf:[],others:[]},tab="stock",q="",br="",per="",amsg="",impT="stock",impMsg="",grpBy="ref",ms=0,online=false,menu=false;
 try{localStorage.removeItem("rpi_tok");localStorage.removeItem("rpi_api")}catch(e){}/* clear tokens left by the old password login */

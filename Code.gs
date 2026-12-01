@@ -1,4 +1,4 @@
-/** RPI Inventory v2.0 - Google Apps Script web app (serves index.html + server API).
+/** RPI Inventory v2.0.1 - Google Apps Script web app (serves index.html + server API).
  *  Multi-branch: each branch (warehouse) has its own Google Sheet. The user list lives
  *  in the HOME branch sheet (ACCOUNTS tab) and is shared by all branches.
  *  Transfers between branches are written to the TRANSFERS tab of both sheets:
@@ -13,7 +13,7 @@ var BRANCHES = {
 };
 var HOME = 'manila';   // the sheet that holds ACCOUNTS
 /** Keep equal to VER in index.html. Pages left open on an older version see a "Reload" banner. */
-var APP_VER = '2.0';
+var APP_VER = '2.0.1';
 function appUrl(){ try { return ScriptApp.getService().getUrl() || ''; } catch (e) { return ''; } }
 var W = {products:5, rr:10, dr:10, rs:8, cn:8, pending:10, ad:9, tf:11, others:3};
 var TX = ['rr','dr','rs','cn','ad'];
