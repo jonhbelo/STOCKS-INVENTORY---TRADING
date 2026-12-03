@@ -88,7 +88,7 @@ The `accounts` tab still holds the old password salts and hashes (columns **G** 
 Run it only after the new version is deployed.
 
 ## Branches / warehouses
-Each branch has its own Google Sheet with the same tabs (PRODUCTS, RR, DR, RESERVATIONS, CONSUMABLES, ASSEMBLY, TRANSFERS, PENDING APROVAL, STOCKS, and OTHERS, which the app creates by itself):
+Each branch has its own Google Sheet with the same tabs (PRODUCTS, RR, DR, RESERVATIONS, CONSUMABLES, ASSEMBLY, TRANSFERS, PENDING APROVAL, STOCKS, OTHERS and RETURNS, which the app creates by itself):
 
 | Branch | Google Sheet | Key in `Code.gs` |
 |---|---|---|
@@ -97,10 +97,20 @@ Each branch has its own Google Sheet with the same tabs (PRODUCTS, RR, DR, RESER
 
 - **Switching branches:** use the **Branch / Warehouse** selector at the top of the sidebar. Stock, transactions, approvals and downloads all apply to the selected branch only.
 - **Users are shared:** the user list is the ACCOUNTS tab in the **Manila** sheet. The Cebu sheet has no ACCOUNTS tab.
-- **Branch access:** admins set access on the **Users** page (Manila / Cebu / All branches). The setting is stored in ACCOUNTS column **I** (`branches`), for example `manila`, `cebu` or `manila,cebu`.
-  - If the column is empty, the user gets Manila only.
-  - Admins always see every branch.
-  - New users start as viewers with Manila access.
+- **Branch access (two settings per user):** admins set both on the **Users** page.
+  - **Can see stock in:** Manila Branch, Cebu Branch or Both branches. Stored in ACCOUNTS column **I** (`branches`), for example `manila`, `cebu` or `manila,cebu`. If it is empty, the user gets Manila only.
+  - **Can edit / encode in** (editors only): No editing, Manila Branch, Cebu Branch or Both branches. Stored in ACCOUNTS column **J** (`edit_branches`), which the app adds by itself. Editing is always limited to the branches the user can see.
+    - If column J is empty (accounts made before v2.3), the editor can edit wherever they can see, exactly as before.
+    - In a branch where an editor cannot edit, they are read-only there (no forms, no Import or Approvals) and a note explains why. The server refuses their writes too.
+    - A transfer needs edit access to **both** branches.
+  - Admins always see and edit every branch. New users start as viewers with Manila access.
+  - Changing someone's access takes effect straight away; the user may need to switch branch or reload to see it.
+  - **A user says they have both branches but see no Branch / Warehouse dropdown:** the app only shows the dropdown when the server gives that person more than one branch, and the server decides from the ACCOUNTS row that matches the **email they sign in to Google with**. Check, in this order:
+    1. Ask them to open **Settings → Your access** and read the email and branches shown. The sidebar also names the email when only one branch is assigned.
+    2. On the **Users** page, find the row with exactly that email. A person who appears twice is marked **same person twice?**. Set their access on the row whose email is theirs; **Last active** shows which row is really in use.
+    3. A user marked **Not set (Manila only)** has never been given a branch. Choose Manila, Cebu or Both for them.
+    - Emails typed into the sheet with extra spaces or capital letters are matched anyway (v2.4). Before v2.4 such an email did not match, and the app created a second, Manila-only account for that person.
+  - **Last active** comes from ACCOUNTS column **K** (`last_seen`), which the app adds by itself and updates at most every 10 minutes per user.
 - **Separate catalogs:** each branch has its own products and opening stock. Cebu started with the same 711 products and an opening stock of 0. Adding a product in one branch doesn't add it to the other.
 - **Transfers (v1.4):** on the **Transfers** page, pick the receiving branch, add items and press **Transfer stock**.
   - The app writes the same transfer to both sheets' **TRANSFERS** tab: an `OUT` row in the sending branch and an `IN` row with the same id in the receiving branch.

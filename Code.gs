@@ -1,10 +1,13 @@
-/** RPI Inventory v2.0.1 - Google Apps Script web app (serves index.html + server API).
+/** RPI Inventory v2.4 - Google Apps Script web app (serves index.html + server API).
  *  Multi-branch: each branch (warehouse) has its own Google Sheet. The user list lives
  *  in the HOME branch sheet (ACCOUNTS tab) and is shared by all branches.
  *  Transfers between branches are written to the TRANSFERS tab of both sheets:
  *  an OUT row in the sending branch and an IN row (same id) in the receiving branch.
  *  RR lines with Type "Other" are not trading products: their items are listed in each branch's
  *  OTHERS tab (created automatically) and are never added to PRODUCTS.
+ *  RR has an optional 11th column "color" (color code, used for Belimo items); it is added to the sheet automatically.
+ *  An RR line whose item is not listed can send the item's details with the RR (newp = new trading products,
+ *  newo = new Other items), so the item and the RR are saved together.
  *  Deploy: Deploy > New deployment > Web app > Execute as: Me,
  *          Who has access: Anyone within riteproducts.com.ph. See DEPLOY.md. */
 var BRANCHES = {
@@ -13,18 +16,28 @@ var BRANCHES = {
 };
 var HOME = 'manila';   // the sheet that holds ACCOUNTS
 /** Keep equal to VER in index.html. Pages left open on an older version see a "Reload" banner. */
-var APP_VER = '2.0.1';
+var APP_VER = '2.4';
 function appUrl(){ try { return ScriptApp.getService().getUrl() || ''; } catch (e) { return ''; } }
-var W = {products:5, rr:10, dr:10, rs:8, cn:8, pending:10, ad:9, tf:11, others:3};
+var W = {products:5, rr:11, dr:10, rs:9, cn:8, pending:10, ad:9, tf:11, others:5, returns:12};
 var TX = ['rr','dr','rs','cn','ad'];
-var DATA = ['products','rr','dr','rs','cn','pending','ad','tf','others'];
+var DATA = ['products','rr','dr','rs','cn','pending','ad','tf','others','returns'];
 /** TRANSFERS columns: id, no, date, dir (OUT or IN), branch (the other branch), code, qty, by, ts, note, client (optional, per item) */
 /** DR columns I and J: status ("VOID" when cancelled) and void_note. A void DR keeps its number but no longer reduces stock. */
 /** OTHERS columns: code (item name), by (who first received it), ts. One row per distinct Other item; RR rows with type "Other" point to it by code. */
-var OTH_HEAD = ['code','by','ts'];
+var OTH_HEAD = ['code','by','ts','brand','unit'];
+/** RR columns: the 11th, "color", holds the color code of a line (asked for Belimo items). Older sheets get it added automatically. */
+var RR_HEAD = ['id','no','date','supplier','po','type','code','qty','by','ts','color'];
+/** RS (reservations / borrowings): the 9th column, "purpose", holds the Purpose of Borrowing. Older sheets get it added automatically. */
+var RS_HEAD = ['id','bs','date','client','code','qty','by','ts','purpose'];
+/** RETURNS: one row per returned item line. When items are returned, their quantity is taken off the borrowing rows in RS
+ *  (so the stock formulas count them as available again) and the return is logged here. */
+var RET_HEAD = ['id','rs_id','bs','client','purpose','date','code','qty','ret_date','ret_slip','by','ts'];
+var HEAD_FULL = {rr: RR_HEAD, rs: RS_HEAD, others: OTH_HEAD, returns: RET_HEAD};
 var TF_HEAD = ['id','no','date','dir','branch','code','qty','by','ts','note','client'];
-/** ACCOUNTS columns sent to the page: A-F plus I (branches). G-H (old password data) are never read. */
-var ACC_COLS = [1,2,3,4,5,6,9];
+/** ACCOUNTS columns sent to the page: A-F, I (branches = where the user can SEE stock) and J (edit_branches = where an editor can EDIT / ENCODE).
+ *  K (last_seen) is the last time the account was used (updated at most every 10 minutes), so an admin can see which row a person really signs in with.
+ *  G-H (old password data) are never read. */
+var ACC_COLS = [1,2,3,4,5,6,9,10,11];
 
 /** Company-only access: the visitor's Google account must be @riteproducts.com.ph.
  *  Works with Deploy > Who has access: "Anyone within riteproducts.com.ph". */
@@ -70,7 +83,7 @@ function api(q){
 }
 
 /* ---------- sheets (one spreadsheet per branch) ---------- */
-var TABS = {products:['products'], rr:['rr'], dr:['dr'], rs:['reservations','rs'], cn:['consumables','cn'], accounts:['accounts'], pending:['pending aproval','pending approval','pending'], ad:['assembly','assembled / disassembled','assembled-disassembled'], tf:['transfers','transfer'], others:['others']};
+var TABS = {products:['products'], rr:['rr'], dr:['dr'], rs:['reservations','rs'], cn:['consumables','cn'], accounts:['accounts'], pending:['pending aproval','pending approval','pending'], ad:['assembly','assembled / disassembled','assembled-disassembled'], tf:['transfers','transfer'], others:['others'], returns:['returns']};
 var _books = {};
 function sheetsOf(b){ return _books[b] || (_books[b] = SpreadsheetApp.openById(BRANCHES[b].id).getSheets()); }
 function sh(n, b){
@@ -84,10 +97,36 @@ function rd(n, b){
   var s = sh(n, b), l = s.getLastRow();
   if (!l) return [];
   if (n === 'accounts'){
-    var v = s.getRange(1, 1, l, 9).getDisplayValues();
-    return v.map(function(r, i){ var o = ACC_COLS.map(function(c){ return r[c-1]; }); if (i === 0) o[6] = 'branches'; return o; });
+    var v = s.getRange(1, 1, l, Math.min(11, s.getMaxColumns())).getDisplayValues();
+    return v.map(function(r, i){ var o = ACC_COLS.map(function(c){ return r[c-1] === undefined ? '' : r[c-1]; }); if (i === 0){ o[6] = 'branches'; o[7] = 'edit_branches'; o[8] = 'last_seen'; } return o; });
   }
-  return s.getRange(1,1,l,W[n]).getDisplayValues();
+  var mc = s.getMaxColumns(), c = Math.min(W[n], mc), v2 = s.getRange(1,1,l,c).getDisplayValues();
+  v2 = v2.map(function(r){ var o = r.slice(); while (o.length < W[n]) o.push(''); return o; });
+  if (HEAD_FULL[n]) for (var j=0;j<W[n];j++) if (!String(v2[0][j]).trim()) v2[0][j] = HEAD_FULL[n][j];   // newer columns not in the sheet yet
+  return v2;
+}
+/** Make sure the sheet has the columns of head and a header name for each (existing header names are never changed). */
+function ensureCols_(s, head){
+  var mc = s.getMaxColumns(); if (mc < head.length) s.insertColumnsAfter(mc, head.length - mc);
+  if (!s.getLastRow()){ s.getRange(1,1,1,head.length).setValues([head]); return; }
+  var cur = s.getRange(1,1,1,head.length).getValues()[0], ch = false;
+  for (var i=0;i<head.length;i++) if (!String(cur[i]).trim()){ cur[i] = head[i]; ch = true; }
+  if (ch) s.getRange(1,1,1,head.length).setValues([cur]);
+}
+function clean_(v){ return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, 120); }
+function padRows_(n, rows){ (rows || []).forEach(function(r){ while (r.length < W[n]) r.push(''); }); }
+/** RR line items that are not in the trading list yet: add them to PRODUCTS (opening stock 0) in the same request as the RR.
+ *  Only codes that this RR actually uses (and that are not Type Other) are accepted. */
+function addNewProducts_(b, rows, newp){
+  if (!newp || !newp.length) return 0;
+  var used = {}, out = [];
+  rows.forEach(function(r){ if (!isOther_(r)) used[String(r[6]).trim().toUpperCase()] = 1; });
+  newp.slice(0, 50).forEach(function(p){
+    var br = clean_(p[0]).toUpperCase(), cd = clean_(p[1]), um = clean_(p[2]) || 'pcs';
+    if (br && cd && used[cd.toUpperCase()]) out.push([br, cd, um, 0, 0]);
+  });
+  if (!out.length) return 0;
+  var n = insProducts(sh('products', b), out); dirty('products', b); return n;
 }
 function ck(n, b){ return 'd_' + (n === 'accounts' ? HOME : b) + '_' + n; }
 function rdc(n, b){
@@ -100,13 +139,15 @@ function dirty(n, b){ CacheService.getScriptCache().remove(ck(n, b)); }
 function cell(v){ return typeof v === 'string' ? (v === '' ? '' : "'" + v) : v; }
 
 /* ---------- users and branch access ---------- */
+/** Lower-case and strip spaces, non-breaking spaces and zero-width characters, so an email typed into the sheet with a stray space still matches. */
+function norm_(v){ return String(v == null ? '' : v).replace(/[\s\u00a0\u200b-\u200d\ufeff]+/g, '').toLowerCase(); }
 function acc(id){
-  id = String(id||'').trim().toLowerCase();
+  id = norm_(id);
   if (!id) return null;
   var v = sh('accounts').getDataRange().getValues();
   for (var i=1;i<v.length;i++){ var r=v[i];
-    if (String(r[0]).toLowerCase()===id || String(r[1]).toLowerCase()===id)
-      return {row:i+1,email:String(r[0]).toLowerCase(),username:String(r[1]),name:String(r[2]),role:String(r[3]),active:String(r[4]).toUpperCase(),branches:String(r[8]||'')}; }
+    if (norm_(r[0])===id || norm_(r[1])===id)
+      return {row:i+1,email:norm_(r[0]),seen:String(r[10]||''),username:String(r[1]),name:String(r[2]),role:String(r[3]),active:String(r[4]).toUpperCase(),branches:String(r[8]||''), edit:String(r[9]||'')}; }
   return null;
 }
 /** Branch keys a user may open. Admins: all. Others: the ACCOUNTS "branches" column
@@ -114,18 +155,41 @@ function acc(id){
 function userBranches(a){
   var all = Object.keys(BRANCHES);
   if (a.role === 'admin') return all;
-  var raw = String(a.branches || '').toLowerCase();
-  if (raw.indexOf('all') >= 0) return all;
-  var list = raw.split(/[^a-z]+/).filter(function(k){ return BRANCHES[k]; });
-  return list.length ? list.filter(function(k, i){ return list.indexOf(k) === i; }) : [HOME];
+  var t = String(a.branches || '').toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  if (t.indexOf('all') >= 0) return all;
+  var list = all.filter(function(k){ return t.indexOf(k) >= 0; });   // always in the same (BRANCHES) order
+  return list.length ? list : [HOME];
+}
+/** Branch keys a user may EDIT / ENCODE in. Admins: all. Editors: the ACCOUNTS "edit_branches" column ("manila", "cebu",
+ *  "manila,cebu", "all" or "none"), limited to the branches they can open. Empty = same as their view access (older accounts).
+ *  Viewers: none. In a branch where an editor has no edit access, the editor is treated as a viewer. */
+function editBranches(a){
+  var all = Object.keys(BRANCHES);
+  if (a.role === 'admin') return all;
+  if (a.role !== 'editor') return [];
+  var view = userBranches(a), t = String(a.edit || '').toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  if (!t.length) return view;
+  if (t.indexOf('none') >= 0) return [];
+  if (t.indexOf('all') >= 0) return view;
+  return view.filter(function(k){ return t.indexOf(k) >= 0; });
+}
+function canEdit_(a, b){ return editBranches(a).indexOf(b) >= 0; }
+/** Canonical, comma-separated branch list for storing in ACCOUNTS ("all" = every branch; allowNone keeps "none"). */
+function normB_(v, allowNone){
+  var all = Object.keys(BRANCHES), t = String(v || '').toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  if (allowNone && t.indexOf('none') >= 0) return 'none';
+  if (t.indexOf('all') >= 0) return all.join(',');
+  return all.filter(function(k){ return t.indexOf(k) >= 0; }).join(',');
 }
 function pickBranch(u, want){
   var list = userBranches(u);
   return list.indexOf(want) >= 0 ? want : list[0];
 }
 function me(a, b){
-  var o = {email:a.email, username:a.username, name:a.name, role:a.role, branch:b,
+  var eff = a.role === 'admin' ? 'admin' : (a.role === 'editor' && canEdit_(a, b)) ? 'editor' : 'viewer';   // role in the branch being used
+  var o = {email:a.email, username:a.username, name:a.name, role:eff, realRole:a.role, branch:b,
            branches: userBranches(a).map(function(k){ return {id:k, name:BRANCHES[k].name}; }),
+           editBranches: editBranches(a).map(function(k){ return {id:k, name:BRANCHES[k].name}; }),
            all: Object.keys(BRANCHES).map(function(k){ return {id:k, name:BRANCHES[k].name}; }),
            ver: APP_VER, url: appUrl()};
   if (a.role === 'admin' && b) o.sheet = 'https://docs.google.com/spreadsheets/d/' + BRANCHES[b].id + '/edit';
@@ -135,8 +199,8 @@ function bundle(u, b, only){
   var o = {me: me(u, b)};
   (only || DATA.concat('accounts')).forEach(function(n){
     if (n==='accounts' && u.role!=='admin') { o[n]=[]; return; }
-    if (n==='pending' && u.role==='viewer') { o[n]=[]; return; }
-    try { o[n] = rdc(n, b); } catch (e) { if (n==='ad') o[n]=[]; else if (n==='tf') o[n]=[TF_HEAD]; else if (n==='others') o[n]=[OTH_HEAD]; else throw e; }
+    if (n==='pending' && !canEdit_(u, b)) { o[n]=[]; return; }
+    try { o[n] = rdc(n, b); } catch (e) { if (n==='ad') o[n]=[]; else if (n==='tf') o[n]=[TF_HEAD]; else if (n==='others') o[n]=[OTH_HEAD]; else if (n==='returns') o[n]=[RET_HEAD]; else throw e; }
   });
   return o;
 }
@@ -155,9 +219,21 @@ function enroll(e){
     return acc(e);
   } finally { lock.releaseLock(); }
 }
+/** Writes the account's last_seen (ISO time, UTC) into ACCOUNTS column K, at most once every 10 minutes per account. Never blocks a request. */
+function touch_(a){
+  try {
+    var now = new Date(), last = Date.parse(a.seen) || 0;
+    if (now.getTime() - last < 10 * 60 * 1000) return;
+    var s = sh('accounts');
+    if (s.getMaxColumns() < 11) s.insertColumnsAfter(s.getMaxColumns(), 11 - s.getMaxColumns());
+    if (!String(s.getRange(1, 11).getValue()).trim()) s.getRange(1, 11).setValue('last_seen');
+    a.seen = now.toISOString();
+    s.getRange(a.row, 11).setValue(cell(a.seen));
+  } catch (e) {}
+}
 function need(){
   var e = viewer(), C = CacheService.getScriptCache(), k = 'u_' + e, j = C.get(k), a = j ? JSON.parse(j) : null;
-  if (!a){ a = acc(e) || enroll(e); C.put(k, JSON.stringify(a), 120); }
+  if (!a){ a = acc(e) || enroll(e); touch_(a); C.put(k, JSON.stringify(a), 120); }
   if (a.active === 'FALSE') throw 'Your account is disabled. Ask an admin to reactivate it.';
   return a;
 }
@@ -190,22 +266,26 @@ function insProducts(s, rows){
 /* ---------- OTHER items (RR Type = Other) ----------
  * Items received under Type "Other" are not trading products. They are kept in the OTHERS tab of the
  * branch sheet and are never added to PRODUCTS, so they do not appear in Stock or the STOCKS tab. */
-function othersSheet_(b){
+function tabSheet_(key, name, head, b){
   var s = null;
-  try { s = sh('others', b); } catch (e) {}
+  try { s = sh(key, b); } catch (e) {}
   if (!s){
-    s = SpreadsheetApp.openById(BRANCHES[b].id).insertSheet('OTHERS');
+    s = SpreadsheetApp.openById(BRANCHES[b].id).insertSheet(name);
     delete _books[b];   // the cached sheet list is now out of date
   }
-  if (!s.getLastRow()){ s.getRange(1, 1, 1, OTH_HEAD.length).setValues([OTH_HEAD]).setFontWeight('bold'); s.setFrozenRows(1); }
+  var fresh = !s.getLastRow();
+  ensureCols_(s, head);
+  if (fresh){ s.getRange(1, 1, 1, head.length).setFontWeight('bold'); s.setFrozenRows(1); }
   return s;
 }
+function othersSheet_(b){ return tabSheet_('others', 'OTHERS', OTH_HEAD, b); }
+function returnsSheet_(b){ return tabSheet_('returns', 'RETURNS', RET_HEAD, b); }
 function isOther_(r){ return String(r[5]).trim().toLowerCase() === 'other'; }
 /** For RR rows (columns: id, no, date, supplier, po, type, code, qty, by, ts) whose type is Other:
  *  refuses an item that is in the trading list, writes the spelling of an item already in OTHERS
- *  onto the row, and lists new items in OTHERS. Call it BEFORE the RR rows are written or replaced,
+ *  onto the row, and lists new items in OTHERS (with the brand and unit given in info, if any). Call it BEFORE the RR rows are written or replaced,
  *  so a refusal leaves the data untouched. */
-function regOthers_(b, rows, by){
+function regOthers_(b, rows, by, info){
   var mine = (rows || []).filter(isOther_);
   if (!mine.length) return;
   var ps = sh('products', b), pl = ps.getLastRow(), have = {};
@@ -215,12 +295,13 @@ function regOthers_(b, rows, by){
     if (!r[6]) throw 'Enter the item name for each Other line.';
     if (have[r[6].toUpperCase()]) throw '"' + r[6] + '" is in the trading list. Set Type to Trading for it.';
   });
-  var os = othersSheet_(b), ol = os.getLastRow(), cur = ol > 1 ? os.getRange(2, 1, ol - 1, 1).getValues() : [], canon = {}, add = [], ts = new Date().getTime();
+  var os = othersSheet_(b), ol = os.getLastRow(), cur = ol > 1 ? os.getRange(2, 1, ol - 1, 1).getValues() : [], canon = {}, add = [], ts = new Date().getTime(), inf = {};
+  (info || []).forEach(function(x){ if (x && x.code) inf[clean_(x.code).toUpperCase()] = x; });
   cur.forEach(function(r){ var k = String(r[0]).trim().toUpperCase(); if (k && !canon[k]) canon[k] = String(r[0]).trim(); });
   mine.forEach(function(r){
     var k = r[6].toUpperCase();
     if (canon[k]) r[6] = canon[k];
-    else { canon[k] = r[6]; add.push([r[6], by, ts]); }
+    else { canon[k] = r[6]; var x = inf[k] || {}; add.push([r[6], by, ts, clean_(x.brand).toUpperCase(), clean_(x.unit)]); }
   });
   if (add.length){ os.getRange(ol + 1, 1, add.length, OTH_HEAD.length).setValues(add.map(function(r){ return r.map(cell); })); dirty('others', b); }
 }
@@ -240,7 +321,7 @@ function go(q){
     DATA.concat('accounts').forEach(function(n){ try { rdc(n, wb); } catch (e) {} });
     return {ok:1};
   }
-  var u = need(), adm = u.role==='admin', wr = adm || u.role==='editor', b = pickBranch(u, q.br);
+  var u = need(), adm = u.role==='admin', b = pickBranch(u, q.br), wr = canEdit_(u, b);   // editors can write only in the branches they were given
   if (a==='data'){
     if (q.fresh) DATA.concat('accounts').forEach(function(n){ dirty(n, b); });
     return bundle(u, b, q.only);
@@ -248,9 +329,15 @@ function go(q){
   lock.waitLock(20000);
   try {
     if (a==='add'){
-      var n=q.s; if (!(W[n] && n!=='ad' && n!=='tf' && n!=='others' && wr)) throw 'Viewers cannot change data.';
+      var n=q.s; if (!(W[n] && n!=='ad' && n!=='tf' && n!=='others' && n!=='returns' && wr)) throw (u.role==='editor' ? 'You do not have edit access to ' + BRANCHES[b].name + '.' : 'Viewers cannot change data.');
       var rows=q.rows, added=rows.length;
-      if (n==='rr') regOthers_(b, rows, u.username);   // Type Other: items go to OTHERS, never to PRODUCTS
+      padRows_(n, rows);
+      if (n==='rs') ensureCols_(sh('rs', b), RS_HEAD);
+      if (n==='rr'){
+        ensureCols_(sh('rr', b), RR_HEAD);
+        regOthers_(b, rows, u.username, q.newo);   // Type Other: items go to OTHERS, never to PRODUCTS
+        addNewProducts_(b, rows, q.newp);          // Type Trading: items that were not listed yet join the trading list
+      }
       if (n==='pending' && !adm) rows.forEach(function(r){ r[8]='pending'; r[9]=''; });
       var s2=sh(n, b);
       if (n==='products') added=insProducts(s2,rows);
@@ -291,7 +378,8 @@ function go(q){
     if (a==='xfer'){
       // Transfer stock from the current branch (b) to another branch (q.to).
       // Writes OUT rows to b's TRANSFERS tab and IN rows (same id) to q.to's TRANSFERS tab.
-      if (!wr) throw 'Viewers cannot transfer stock.';
+      if (!wr) throw 'You do not have edit access to ' + BRANCHES[b].name + '.';
+      if (BRANCHES[String(q.to||'')] && !canEdit_(u, String(q.to))) throw 'You do not have edit access to ' + BRANCHES[String(q.to)].name + ', so you cannot transfer stock into it.';
       var to=String(q.to||''), items=q.items||[], tdt=String(q.date||'').trim();
       if (!BRANCHES[to]) throw 'Choose the branch to transfer to.';
       if (to===b) throw 'Choose a different branch to transfer to.';
@@ -335,6 +423,20 @@ function go(q){
       var pv2=q.v.map(cell), pc=q.c||1; if (pc+pv2.length-1>5) throw 'Not allowed';
       pp.getRange(prow,pc,1,pv2.length).setValues([pv2]); dirty('products', b); return {ok:1};
     }
+    if (a==='access'){
+      // Admins only. Sets, in one step, where a user can SEE stock (view) and where an editor can EDIT / ENCODE (edit).
+      if (!adm) throw 'Admins only';
+      var as2=sh('accounts'), arow=Number(q.r); if (!(arow>1 && arow<=as2.getLastRow())) throw 'Bad row';
+      var view=normB_(q.view); if (!view) throw 'Choose at least one branch the user can see.';
+      var edit=normB_(q.edit, true), vk=view.split(',');
+      if (!String(q.edit == null ? '' : q.edit).trim()) edit = '';   // blank = same as the view access (the default for older accounts and for viewers)
+      else edit = edit==='none' ? 'none' : edit.split(',').filter(function(k){ return k && vk.indexOf(k)>=0; }).join(',') || 'none';   // cannot edit where they cannot see
+      if (as2.getMaxColumns()<10) as2.insertColumnsAfter(as2.getMaxColumns(), 10-as2.getMaxColumns());
+      if (!String(as2.getRange(1,10).getValue()).trim()) as2.getRange(1,10).setValue('edit_branches');
+      as2.getRange(arow, 9).setValue(cell(view)); as2.getRange(arow, 10).setValue(cell(edit));
+      c.remove('u_' + String(as2.getRange(arow,1).getValue()).toLowerCase());
+      dirty('accounts'); return {ok:1, view:view, edit:edit};
+    }
     if (a==='upd'){
       if (!adm) throw 'Admins only';
       var n2=q.s;
@@ -344,13 +446,13 @@ function go(q){
         var val=String(q.v[0]);
         if (q.c===4 && ['admin','editor','viewer'].indexOf(val)<0) throw 'Bad role';
         if (q.c===5) val = /^true$/i.test(val) ? 'TRUE' : 'FALSE';
-        if (q.c===7) val = val.toLowerCase().split(/[^a-z]+/).filter(function(k){ return BRANCHES[k]; }).join(',');
+        if (q.c===7) val = normB_(val) || HOME;
         var as=sh('accounts'), row=Number(q.r); if (!(row>1 && row<=as.getLastRow())) throw 'Bad row';
         as.getRange(row, ACC_COLS[q.c-1]).setValue(cell(val));
         c.remove('u_' + String(as.getRange(row,1).getValue()).toLowerCase());
         dirty('accounts'); return {ok:1};
       }
-      if (!W[n2] || n2==='tf' || n2==='others') throw 'Bad sheet';
+      if (!W[n2] || n2==='tf' || n2==='others' || n2==='returns') throw 'Bad sheet';
       var v=q.v.map(cell); if (q.c+v.length-1>W[n2]) throw 'Not allowed';
       sh(n2, b).getRange(q.r,q.c,1,v.length).setValues([v]); dirty(n2, b); return {ok:1};
     }
@@ -369,11 +471,50 @@ function go(q){
       if (TX.indexOf(q.s)<0) throw 'Bad sheet';
       if (a==='del' && q.s==='dr') throw 'DRs cannot be deleted. Void the DR instead.';
       var s3=sh(q.s, b);
-      if (a==='rep' && q.s==='rr') regOthers_(b, q.rows, u.username);   // before delId, so a refusal keeps the original RR
+      if (a==='rep') padRows_(q.s, q.rows);
+      if (a==='rep' && q.s==='rs') ensureCols_(s3, RS_HEAD);
+      if (a==='rep' && q.s==='rr'){   // before delId, so a refusal keeps the original RR
+        ensureCols_(s3, RR_HEAD);
+        regOthers_(b, q.rows, u.username, q.newo);
+        addNewProducts_(b, q.rows, q.newp);
+      }
       if (a==='rep' && q.s==='dr'){ var dv=s3.getRange(1,1,Math.max(s3.getLastRow(),1),9).getValues(); for (var di=1;di<dv.length;di++) if (String(dv[di][0])===String(q.id) && String(dv[di][8]).toUpperCase()==='VOID') throw 'This DR is void and cannot be edited.'; }
       delId(s3,String(q.id));
       if (a==='rep'){ var rr=q.rows.map(function(r){return r.map(cell);}); s3.getRange(s3.getLastRow()+1,1,rr.length,W[q.s]).setValues(rr); }
       dirty(q.s, b); return {ok:1};
+    }
+    if (a==='ret'){
+      // Admins only (editors go through Approvals). Returns borrowed items to stock: the returned quantities are taken off the
+      // borrowing rows in RS (a line returned in full is removed) and every returned line is logged in the RETURNS tab.
+      if (!adm) throw 'Admins only';
+      var rid=String(q.id||''), rdt=clean_(q.date), rsl=clean_(q.slip), ritems=q.items||[];
+      if (!rid) throw 'Bad record';
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(rdt)) throw 'Enter the date of return.';
+      if (!rsl) throw 'Enter the return slip.';
+      if (!ritems.length) throw 'Choose at least one item to return.';
+      var rss=sh('rs', b); ensureCols_(rss, RS_HEAD);
+      var rl=rss.getLastRow(), rv=rl>1 ? rss.getRange(2,1,rl-1,RS_HEAD.length).getValues() : [], mine=[];
+      rv.forEach(function(r,i){ if (String(r[0])===rid) mine.push({row:i+2, code:String(r[4]), qty:Number(r[5])||0, r:r}); });
+      if (!mine.length) throw 'Borrowing record not found. It may already be returned or deleted.';
+      var want={};
+      ritems.forEach(function(it){ var c=String(it.code||'').trim().toUpperCase(), qn=Number(it.qty); if (!c || !(qn>0)) throw 'Bad quantity for ' + it.code; want[c]=(want[c]||0)+qn; });
+      var rts=new Date().getTime(), retId='ret_'+rts+'_'+Utilities.getUuid().slice(0,4), rlog=[], rdel=[], rupd=[];
+      Object.keys(want).forEach(function(c){
+        var left=want[c];
+        mine.forEach(function(m){
+          if (left<=0 || m.code.toUpperCase()!==c || m.qty<=0) return;
+          var take=Math.min(left, m.qty); left-=take; m.qty-=take;
+          rlog.push([retId, rid, m.r[1], m.r[3], m.r[8], m.r[2], m.code, take, rdt, rsl, u.username, rts]);
+          if (m.qty<=0) rdel.push(m.row); else rupd.push([m.row, m.qty]);
+        });
+        if (left>0) throw 'You cannot return more than was borrowed (' + c + ').';
+      });
+      rupd.forEach(function(x){ rss.getRange(x[0], 6).setValue(x[1]); });
+      rdel.sort(function(x,y){ return y-x; }).forEach(function(r){ rss.deleteRow(r); });
+      var rts2=returnsSheet_(b);
+      rts2.getRange(rts2.getLastRow()+1, 1, rlog.length, RET_HEAD.length).setValues(rlog.map(function(r){ return r.map(cell); }));
+      dirty('rs', b); dirty('returns', b);
+      return {ok:1, id:retId};
     }
     if (a==='profile'){
       if (q.username!==undefined){
